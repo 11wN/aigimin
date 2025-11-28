@@ -1,0 +1,333 @@
+<!DOCTYPE html>  
+<html lang="zh">  
+<head>  
+    <meta charset="UTF-8">  
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">  
+    <title>手势粒子 - 多模型版</title>  
+    <style>  
+        body { margin: 0; overflow: hidden; background: #050505; }
+        /* 隐藏视频容器 */
+        #video-container { display: none !important; }
+          
+        /* 状态提示 */  
+        #status {   
+            position: absolute; top: 50%; left: 50%;   
+            transform: translate(-50%, -50%); color: #0ff;   
+            font-family: 'Arial', sans-serif; font-size: 16px;   
+            text-align: center; pointer-events: none; z-index: 20;   
+            background: rgba(0,0,0,0.8); padding: 20px 40px;   
+            border: 1px solid #0ff; border-radius: 8px;  
+        }  
+    </style>  
+  
+    <!-- 引入 MediaPipe -->  
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>  
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>  
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>  
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>  
+  
+    <!-- 引入 Three.js -->  
+    <script type="importmap">  
+        {  
+            "imports": {  
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",  
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",  
+                "lil-gui": "https://unpkg.com/lil-gui@0.19.1/dist/lil-gui.esm.min.js"  
+            }  
+        }  
+    </script>  
+</head>  
+<body>  
+  
+    <div id="status">正在初始化 AI 模型...<br>请允许摄像头权限</div>  
+    <div id="video-container">  
+        <video id="input-video" playsinline></video>  
+    </div>  
+  
+    <script type="module">  
+        import * as THREE from 'three';  
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';  
+        import GUI from 'lil-gui';  
+  
+        // ================= 配置区域 =================  
+        const PARTICLE_COUNT = 12000; // 粒子数量，越多越细腻但性能消耗越大  
+        let handOpenness = 1.0; // 1.0 = 张开(聚合), 0.0 = 捏合(扩散)
+        let handOffsetX = 0.0; // 手掌左右偏移量
+        let handDirection = 1; // 1=正常，-1=镜像
+          
+        // ================= 1. 场景初始化 =================  
+        const scene = new THREE.Scene();  
+        // 添加一点雾效让深处粒子变暗  
+        scene.fog = new THREE.FogExp2(0x050505, 0.02);  
+  
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);  
+        camera.position.z = 50;  
+  
+        const renderer = new THREE.WebGLRenderer({ antialias: true });  
+        renderer.setSize(window.innerWidth, window.innerHeight);  
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));  
+        document.body.appendChild(renderer.domElement);  
+  
+        const controls = new OrbitControls(camera, renderer.domElement);  
+        controls.enableDamping = true;  
+        controls.autoRotate = false; // 关闭自动旋转  
+        // controls.autoRotateSpeed = 2.0;  
+  
+        // ================= 2. 粒子系统与形状算法 =================  
+        const geometry = new THREE.BufferGeometry();  
+        const currentPositions = new Float32Array(PARTICLE_COUNT * 3);  
+        const targetPositions = new Float32Array(PARTICLE_COUNT * 3);  
+  
+        // 初始随机位置  
+        for(let i = 0; i < PARTICLE_COUNT * 3; i++) {  
+            currentPositions[i] = (Math.random() - 0.5) * 200;   
+        }  
+        geometry.setAttribute('position', new THREE.BufferAttribute(currentPositions, 3));  
+  
+        const material = new THREE.PointsMaterial({  
+            color: 0xff69b4, // 默认粉色  
+            size: 0.4,  
+            transparent: true,  
+            opacity: 0.8,  
+            blending: THREE.AdditiveBlending,  
+            depthWrite: false  
+        });  
+  
+        const particleSystem = new THREE.Points(geometry, material);  
+        scene.add(particleSystem);  
+  
+        // --- 核心：形状生成算法 ---  
+        const shapeFunctions = {  
+            // 💖 爱心：使用 3D 心形方程  
+            heart: () => {  
+                const scale = 1.5;  
+                for (let i = 0; i < PARTICLE_COUNT; i++) {  
+                    // 随机分布在体积内或表面  
+                    let t = Math.random() * Math.PI * 2;  
+                    let u = Math.random() * Math.PI;  
+                      
+                    // 这是一个参数化心形公式  
+                    let x = 16 * Math.pow(Math.sin(t), 3);  
+                    let y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);  
+                    let z = (Math.random() - 0.5) * 10; // 简单的厚度  
+  
+                    // 稍微打乱一点，填充内部  
+                    const r = Math.cbrt(Math.random());   
+                      
+                    targetPositions[i*3] = x * scale * r;  
+                    targetPositions[i*3+1] = y * scale * r;  
+                    targetPositions[i*3+2] = z * scale * r;  
+                }  
+                material.color.set(0xff0055); // 切换为红色  
+            },  
+  
+            // 🪐 土星：球体 + 圆环  
+            saturn: () => {  
+                const planetRadius = 10;  
+                const ringInner = 14;  
+                const ringOuter = 22;  
+                  
+                for (let i = 0; i < PARTICLE_COUNT; i++) {  
+                    const idx = i * 3;  
+                    // 70% 粒子做星球，30% 做光环  
+                    if (i < PARTICLE_COUNT * 0.7) {  
+                        // 球体  
+                        const phi = Math.acos(-1 + (2 * i) / (PARTICLE_COUNT * 0.7));  
+                        const theta = Math.sqrt((PARTICLE_COUNT * 0.7) * Math.PI) * phi;  
+                        targetPositions[idx] = planetRadius * Math.cos(theta) * Math.sin(phi);  
+                        targetPositions[idx+1] = planetRadius * Math.sin(theta) * Math.sin(phi);  
+                        targetPositions[idx+2] = planetRadius * Math.cos(phi);  
+                    } else {  
+                        // 光环 (XZ平面)  
+                        const angle = Math.random() * Math.PI * 2;  
+                        const r = ringInner + Math.random() * (ringOuter - ringInner);  
+                        targetPositions[idx] = Math.cos(angle) * r;  
+                        targetPositions[idx+1] = (Math.random() - 0.5) * 0.5; // 非常薄的高度  
+                        targetPositions[idx+2] = Math.sin(angle) * r;  
+                    }  
+                }  
+                material.color.set(0xffaa00); // 切换为橙金色  
+            },  
+  
+            // 🌸 花朵：基于正弦波动的球坐标  
+            flower: () => {  
+                for (let i = 0; i < PARTICLE_COUNT; i++) {  
+                    const theta = Math.random() * Math.PI * 2;  
+                    const phi = Math.random() * Math.PI;  
+                      
+                    // 花瓣算法: 半径根据角度变化 (5个花瓣)  
+                    const r = 10 + 5 * Math.sin(5 * theta) * Math.sin(phi);  
+                      
+                    targetPositions[i*3] = r * Math.sin(phi) * Math.cos(theta);  
+                    targetPositions[i*3+1] = r * Math.sin(phi) * Math.sin(theta);  
+                    targetPositions[i*3+2] = r * Math.cos(phi);  
+                }  
+                material.color.set(0xff66cc); // 切换为粉紫色  
+            },  
+  
+            // 🎆 烟花：中心向外的随机射线爆炸  
+            fireworks: () => {  
+                for (let i = 0; i < PARTICLE_COUNT; i++) {  
+                    // 随机方向  
+                    const theta = Math.random() * Math.PI * 2;  
+                    const phi = Math.acos(2 * Math.random() - 1);  
+                    // 随机半径，制造爆发感  
+                    const r = Math.random() * 25;   
+                      
+                    targetPositions[i*3] = r * Math.sin(phi) * Math.cos(theta);  
+                    targetPositions[i*3+1] = r * Math.sin(phi) * Math.sin(theta);  
+                    targetPositions[i*3+2] = r * Math.cos(phi);  
+                }  
+                material.color.set(0x00ffff); // 切换为青色  
+            }  
+        };  
+  
+        // 默认形状  
+        shapeFunctions.heart();  
+  
+        // ================= 3. UI 面板设置 =================  
+        const gui = new GUI({ title: '交互控制台' });  
+        const params = {  
+            model: '爱心',  
+            particleSize: 0.4,  
+            sensitivity: 1.2  
+        };  
+  
+        // 映射中文名到函数名  
+        const modelMap = {  
+            '爱心': 'heart',  
+            '花朵': 'flower',  
+            '土星': 'saturn',  
+            '烟花': 'fireworks'  
+        };  
+  
+        gui.add(params, 'model', Object.keys(modelMap)).name('选择模型').onChange((val) => {  
+            const funcName = modelMap[val];  
+            shapeFunctions[funcName](); // 执行形状生成  
+        });  
+  
+        gui.add(params, 'particleSize', 0.1, 2.0).name('粒子大小').onChange(v => material.size = v);  
+        gui.add(params, 'sensitivity', 0.5, 3.0).name('手势灵敏度');  
+  
+  
+        // ================= 4. MediaPipe 手势处理 =================  
+        const videoElement = document.getElementById('input-video');  
+        const statusElement = document.getElementById('status');  
+  
+        function onResults(results) {  
+            statusElement.style.display = 'none';  
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {  
+                const landmarks = results.multiHandLandmarks[0];  
+                // 拇指(4) 与 食指(8)  
+                const p1 = landmarks[4];  
+                const p2 = landmarks[8];  
+                // 简单的距离计算  
+                const dist = Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));  
+                // 阈值映射  
+                let val = (dist - 0.02) / (0.15 - 0.02);  
+                val = Math.max(0, Math.min(1, val));  
+                // 平滑过渡  
+                handOpenness += (val - handOpenness) * 0.15;  
+                // 手掌中心 x 坐标（以 0.5 为中点，范围 0~1）
+                let palmCenterX = landmarks[0].x;
+                // 映射到 [-1, 1]，左移为负，右移为正
+                let offsetX = (palmCenterX - 0.5) * 2.0;
+                // 平滑过渡
+                handOffsetX += (offsetX - handOffsetX) * 0.1;
+                // 检测伸出手指数量（简单：食指8、中指12、无名指16、小指20的y坐标高于掌心0的y坐标）
+                let fingerCount = 1; // 默认拇指
+                if (landmarks[8].y < landmarks[6].y) fingerCount++; // 食指
+                if (landmarks[12].y < landmarks[10].y) fingerCount++; // 中指
+                if (landmarks[16].y < landmarks[14].y) fingerCount++; // 无名指
+                if (landmarks[20].y < landmarks[18].y) fingerCount++; // 小指
+                // 切换模型
+                let modelNames = Object.keys(modelMap);
+                let idx = Math.min(modelNames.length-1, Math.max(0, fingerCount-2));
+                let newModel = modelNames[idx];
+                if (params.model !== newModel) {
+                    params.model = newModel;
+                    gui.controllers[0].setValue(newModel); // 同步UI
+                }
+            } else {  
+                // 无手时缓慢张开  
+                handOpenness += (1.0 - handOpenness) * 0.05;  
+                // 无手时归零偏移
+                handOffsetX += (0.0 - handOffsetX) * 0.05;
+                handDirection = 1;
+            }  
+        }  
+  
+        // 启动 AI  
+        if (window.Hands) {  
+            const hands = new window.Hands({locateFile: (file) => {  
+                return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;  
+            }});  
+            hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5 });  
+            hands.onResults(onResults);  
+  
+            const cameraUtils = new window.Camera(videoElement, {  
+                onFrame: async () => { await hands.send({image: videoElement}); },  
+                width: 320, height: 240  
+            });  
+            cameraUtils.start().catch(e => statusElement.innerHTML = "摄像头启动失败，请检查权限");  
+        } else {  
+            statusElement.innerHTML = "AI 库加载失败，请检查网络";  
+        }  
+  
+        // ================= 5. 动画循环 =================  
+        const clock = new THREE.Clock();  
+  
+        function animate() {  
+            requestAnimationFrame(animate);  
+              
+            const delta = clock.getDelta();  
+            const time = clock.getElapsedTime();  
+              
+            controls.update(); // 处理鼠标旋转和自动旋转  
+  
+            // 计算缩放/炸裂系数  
+            // 手张开(1) => scale 1.0 (正常)  
+            // 手捏合(0) => scale 3.0 (炸开)  
+            const scale = 1.0 + (1.0 - handOpenness) * (params.sensitivity * 2.0);  
+              
+            // 粒子抖动 (闭合时抖动大)  
+            const vibration = (1.0 - handOpenness) * 0.3;  
+  
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const idx = i * 3;
+                // 目标点 + 缩放 + 左右偏移（修正为与手方向一致）
+                const tx = targetPositions[idx] * scale - handOffsetX * 30.0;
+                const ty = targetPositions[idx+1] * scale;
+                const tz = targetPositions[idx+2] * scale;
+  
+                // 增加一点动态漂浮感 (Perlin噪音模拟)  
+                const floatX = Math.sin(time * 0.5 + i) * 0.2;  
+                const floatY = Math.cos(time * 0.3 + i) * 0.2;  
+  
+                // Lerp 插值运动  
+                currentPositions[idx] += (tx - currentPositions[idx] + floatX) * 4.0 * delta;  
+                currentPositions[idx+1] += (ty - currentPositions[idx+1] + floatY) * 4.0 * delta;  
+                currentPositions[idx+2] += (tz - currentPositions[idx+2]) * 4.0 * delta;  
+  
+                // 如果捏合了，加随机震动模拟能量不稳定  
+                if (vibration > 0.01) {  
+                    currentPositions[idx] += (Math.random()-0.5) * vibration;  
+                    currentPositions[idx+1] += (Math.random()-0.5) * vibration;  
+                    currentPositions[idx+2] += (Math.random()-0.5) * vibration;  
+                }  
+            }  
+  
+            geometry.attributes.position.needsUpdate = true;  
+            renderer.render(scene, camera);  
+        }  
+  
+        animate();  
+  
+        window.addEventListener('resize', () => {  
+            camera.aspect = window.innerWidth / window.innerHeight;  
+            camera.updateProjectionMatrix();  
+            renderer.setSize(window.innerWidth, window.innerHeight);  
+        });  
+    </script>  
+</body>  
+</html>

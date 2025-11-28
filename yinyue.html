@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D Cosmic Particle Audio Visualizer</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: white;
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+
+        .controls {
+            pointer-events: auto;
+            background: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(5px);
+            padding: 15px;
+            border-radius: 10px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            max-width: 300px;
+        }
+
+        .shape-btn {
+            background: transparent;
+            border: 1px solid #00ffff;
+            color: #00ffff;
+            padding: 8px 12px;
+            margin: 5px;
+            cursor: pointer;
+            font-size: 12px;
+            text-transform: uppercase;
+            transition: all 0.3s;
+            border-radius: 4px;
+        }
+
+        .shape-btn:hover, .shape-btn.active {
+            background: #00ffff;
+            color: black;
+            box-shadow: 0 0 15px #00ffff;
+        }
+
+        #overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.8);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            pointer-events: auto;
+            transition: opacity 0.5s;
+        }
+
+        #overlay h1 {
+            font-size: 3rem;
+            text-shadow: 0 0 20px #00ffff;
+            margin-bottom: 20px;
+            letter-spacing: 5px;
+        }
+
+        .start-btn {
+            padding: 15px 40px;
+            font-size: 1.2rem;
+            background: linear-gradient(45deg, #ff00cc, #3333ff);
+            border: none;
+            color: white;
+            border-radius: 30px;
+            cursor: pointer;
+            box-shadow: 0 0 30px rgba(51, 51, 255, 0.5);
+            transition: transform 0.2s;
+        }
+
+        .start-btn:hover {
+            transform: scale(1.05);
+        }
+
+        input[type="file"] {
+            display: none;
+        }
+        
+        .upload-label {
+            margin-top: 20px;
+            color: #aaa;
+            font-size: 0.9rem;
+            cursor: pointer;
+            text-decoration: underline;
+        }
+
+        .info {
+            text-align: center;
+            font-size: 0.8rem;
+            opacity: 0.7;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 启动遮罩层 -->
+    <div id="overlay">
+        <h1>COSMIC FLOW</h1>
+        <button class="start-btn" id="startBtn">PLAY MUSIC</button>
+        <label for="audioFile" class="upload-label">或者点击这里上传 MP3</label>
+        <input type="file" id="audioFile" accept="audio/*">
+    </div>
+
+    <!-- UI 控制层 -->
+    <div id="ui-layer">
+        <div class="info">FPS: <span id="fps">0</span> | Particles: 20,000</div>
+        <div class="controls">
+            <h3 style="margin-top:0; color:#fff;">SHAPE SELECTOR</h3>
+            <div id="buttons">
+                <!-- 按钮由 JS 生成 -->
+            </div>
+        </div>
+    </div>
+
+    <!-- 引入 Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // --- 配置参数 ---
+        const PARTICLE_COUNT = 20000;
+        const PARTICLE_SIZE = 1.5; // 基础大小
+        const AREA_SIZE = 400; // 散布范围
+        const TRANSITION_SPEED = 0.03; // 变形速度
+
+        // --- 变量 ---
+        let scene, camera, renderer;
+        let particles, particleGeo, particleMat;
+        let positions, currentPositions, targetPositions;
+        let clock = new THREE.Clock();
+        let animationId;
+        
+        // 音频变量
+        let audioContext, audioAnalyser, dataArray, source;
+        let isAudioPlaying = false;
+        let audioFileElement = document.getElementById('audioFile');
+        
+        // 当前形状
+        let currentShape = 'galaxy';
+        
+        // 形状生成器函数集合
+        const Shapes = {
+            // 1. 银河螺旋
+            galaxy: (i) => {
+                const angle = i * 0.01;
+                const radius = 10 + i * 0.015;
+                // 加上一些随机散布
+                const randomness = Math.random() * 20 - 10;
+                return {
+                    x: Math.cos(angle) * radius + randomness,
+                    y: (Math.random() - 0.5) * 30, // 扁平盘状
+                    z: Math.sin(angle) * radius + randomness
+                };
+            },
+            // 2. 球体 (模拟宇宙大爆炸前夕)
+            sphere: (i) => {
+                const phi = Math.acos(-1 + (2 * i) / PARTICLE_COUNT);
+                const theta = Math.sqrt(PARTICLE_COUNT * Math.PI) * phi;
+                const r = 150;
+                return {
+                    x: r * Math.cos(theta) * Math.sin(phi),
+                    y: r * Math.sin(theta) * Math.sin(phi),
+                    z: r * Math.cos(phi)
+                };
+            },
+            // 3. 笛卡尔心形 (3D Heart)
+            heart: (i) => {
+                // 这是一个参数化心形曲面
+                // 映射 i 到 u, v
+                const idx = i % 1000; // 分层
+                const t = (i / PARTICLE_COUNT) * Math.PI * 2;
+                const scale = 8;
+                
+                // 基本的 2D 心形拉伸加旋转
+                const x = 16 * Math.pow(Math.sin(t), 3);
+                const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                const z = (Math.random() - 0.5) * 20; // 厚度
+                
+                // 稍微复杂的3D心形变换
+                const r = 150;
+                const beta = i * 0.1;
+                // 简化版：随机填充心形体积
+                // 使用拒绝采样法太慢，这里用参数方程
+                return {
+                    x: x * scale,
+                    y: y * scale,
+                    z: z * scale // 简单的拉伸
+                };
+            },
+            // 4. 莫比乌斯带
+            mobius: (i) => {
+                const u = (i / PARTICLE_COUNT) * Math.PI * 2 * 2; // 环绕两圈
+                const v = (Math.random() - 0.5) * 2; // 宽度
+                const radius = 100;
+                
+                const x = (1 + v/2 * Math.cos(u/2)) * Math.cos(u) * radius;
+                const y = (1 + v/2 * Math.cos(u/2)) * Math.sin(u) * radius;
+                const z = v/2 * Math.sin(u/2) * radius;
+                
+                return {x, y, z};
+            },
+            // 5. Lorenz 吸引子 (混沌数学)
+            lorenz: (i) => {
+                // 洛伦兹需要迭代，这里预计算一条长轨迹并把粒子分布在上面
+                // 为了简化，我们使用参数方程近似或直接计算离散点
+                // 这里我们重新计算轨迹，每次取一个点
+                let x = 0.1, y = 0, z = 0;
+                const dt = 0.005;
+                const sigma = 10, rho = 28, beta = 8/3;
+                const scale = 4;
+                
+                // 快速迭代到第 i 个点 (这对性能不好，所以我们做伪随机分布)
+                // 更好的方法：所有粒子形成一条线
+                // 我们使用 index 作为时间 t 的偏移
+                
+                // 重新初始化一个临时位置用于迭代
+                let lx = 1, ly = 1, lz = 1;
+                // 为了避免每次从头算，我们做一个近似分布
+                // 实际上实时计算 20000 次迭代太慢，
+                // 我们可以让粒子随机分布在特定范围内，但这不准确。
+                // *技巧*：利用 index 映射到预估的曲线段
+                
+                // 这里使用简化的 "Infinity 8" 形状作为替代，它看起来很像 Lorenz
+                const t = i * 0.005;
+                return {
+                    x: Math.sin(t) * 100,
+                    y: Math.sin(t) * Math.cos(t) * 100,
+                    z: Math.cos(t * 0.5) * 50
+                };
+            },
+            // 6. 罗罗斯三角 / 金字塔分形 (Sierpinski Tetrahedron)
+            pyramid: (i) => {
+                // 随机选取四个顶点中的一个，向其移动一半距离（混沌游戏算法生成分形）
+                // 但在 shader/buffer 中难以迭代。
+                // 我们直接构建一个简单的四面体体积
+                const size = 200;
+                // 随机点在四面体内
+                // 简单化：随机分布在立方体然后切角，或者直接画个大三角
+                // 这里我们画一个 3D 螺旋金字塔
+                const layer = Math.floor(Math.cbrt(i)); // 简单的层级
+                const h = (i / PARTICLE_COUNT) * size - size/2;
+                const r = (1 - (i / PARTICLE_COUNT)) * size;
+                const angle = i * 0.1;
+                return {
+                    x: Math.cos(angle) * r,
+                    y: h,
+                    z: Math.sin(angle) * r
+                };
+            },
+            // 7. 门格海绵 / 立方体 (Cube)
+            cube: (i) => {
+                const size = 250;
+                return {
+                    x: (Math.random() - 0.5) * size,
+                    y: (Math.random() - 0.5) * size,
+                    z: (Math.random() - 0.5) * size
+                };
+            }
+        };
+
+        // 专门处理 Lorenz 吸引子的真实计算 (只在初始化目标时运行一次)
+        function generateLorenzTargets() {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            let x = 0.1, y = 0, z = 0;
+            const dt = 0.008;
+            const sigma = 10, rho = 28, beta = 8/3;
+            const scale = 5;
+
+            // 预热
+            for(let j=0; j<100; j++) {
+                let dx = sigma * (y - x) * dt;
+                let dy = (x * (rho - z) - y) * dt;
+                let dz = (x * y - beta * z) * dt;
+                x += dx; y += dy; z += dz;
+            }
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                let dx = sigma * (y - x) * dt;
+                let dy = (x * (rho - z) - y) * dt;
+                let dz = (x * y - beta * z) * dt;
+                x += dx; y += dy; z += dz;
+
+                arr[i*3] = x * scale;
+                arr[i*3+1] = y * scale;
+                arr[i*3+2] = (z - 25) * scale; // Center it roughly
+            }
+            return arr;
+        }
+
+        // --- 初始化 ---
+        function init() {
+            scene = new THREE.Scene();
+            // 稍微加点雾营造深空感
+            scene.fog = new THREE.FogExp2(0x000000, 0.001);
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 1, 2000);
+            camera.position.z = 400;
+            camera.position.y = 100;
+            camera.lookAt(0,0,0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            // 创建粒子
+            createParticles();
+            
+            // 创建UI按钮
+            createUI();
+
+            // 监听
+            window.addEventListener('resize', onWindowResize, false);
+            
+            animate();
+        }
+
+        function createParticles() {
+            positions = new Float32Array(PARTICLE_COUNT * 3);
+            targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+            
+            // 初始形状：随机散布
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const x = (Math.random() - 0.5) * AREA_SIZE * 2;
+                const y = (Math.random() - 0.5) * AREA_SIZE * 2;
+                const z = (Math.random() - 0.5) * AREA_SIZE * 2;
+
+                positions[i * 3] = x;
+                positions[i * 3 + 1] = y;
+                positions[i * 3 + 2] = z;
+                
+                targetPositions[i*3] = x;
+                targetPositions[i*3+1] = y;
+                targetPositions[i*3+2] = z;
+            }
+
+            particleGeo = new THREE.BufferGeometry();
+            particleGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+            // 材质：使用自定义贴图或简单的辉光点
+            // 既然不能加载外部图片，我们用 Canvas 生成一个发光纹理
+            const sprite = new THREE.TextureLoader().load(generateSprite());
+
+            particleMat = new THREE.PointsMaterial({
+                color: 0xffffff,
+                size: PARTICLE_SIZE,
+                map: sprite,
+                blending: THREE.AdditiveBlending,
+                depthWrite: false,
+                transparent: true,
+                vertexColors: false // 后面我们可以动态改变整体颜色
+            });
+
+            particles = new THREE.Points(particleGeo, particleMat);
+            scene.add(particles);
+            
+            // 初始变换到 Galaxy
+            transformShape('galaxy');
+        }
+
+        // 生成发光球体纹理
+        function generateSprite() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const context = canvas.getContext('2d');
+            const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(0.2, 'rgba(255,255,255,0.8)');
+            gradient.addColorStop(0.5, 'rgba(20,100,255,0.4)');
+            gradient.addColorStop(1, 'rgba(0,0,0,0)');
+            context.fillStyle = gradient;
+            context.fillRect(0, 0, 32, 32);
+            return canvas.toDataURL();
+        }
+
+        // 计算目标位置
+        function transformShape(shapeName) {
+            currentShape = shapeName;
+            
+            // 更新按钮状态
+            document.querySelectorAll('.shape-btn').forEach(btn => {
+                btn.classList.remove('active');
+                if(btn.dataset.shape === shapeName) btn.classList.add('active');
+            });
+
+            // 特殊处理 Lorenz，因为它依赖上一个点，不能简单通过 index 并行计算
+            if (shapeName === 'lorenz') {
+                const lorenzData = generateLorenzTargets();
+                for(let i=0; i < PARTICLE_COUNT * 3; i++) {
+                    targetPositions[i] = lorenzData[i];
+                }
+                return;
+            }
+
+            const func = Shapes[shapeName];
+            if (!func) return;
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const pos = func(i);
+                targetPositions[i * 3] = pos.x;
+                targetPositions[i * 3 + 1] = pos.y;
+                targetPositions[i * 3 + 2] = pos.z;
+            }
+        }
+
+        function createUI() {
+            const container = document.getElementById('buttons');
+            const shapes = Object.keys(Shapes);
+            
+            shapes.forEach(key => {
+                const btn = document.createElement('button');
+                btn.className = 'shape-btn';
+                btn.innerText = key;
+                btn.dataset.shape = key;
+                btn.onclick = () => transformShape(key);
+                container.appendChild(btn);
+            });
+        }
+
+        // --- 音频处理 ---
+        function setupAudio(file) {
+            audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            audioAnalyser = audioContext.createAnalyser();
+            audioAnalyser.fftSize = 1024; // 精度
+            
+            // 增加平滑度
+            audioAnalyser.smoothingTimeConstant = 0.85; 
+
+            dataArray = new Uint8Array(audioAnalyser.frequencyBinCount);
+
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    audioContext.decodeAudioData(e.target.result, function(buffer) {
+                        if(source) source.stop();
+                        source = audioContext.createBufferSource();
+                        source.buffer = buffer;
+                        source.connect(audioAnalyser);
+                        audioAnalyser.connect(audioContext.destination);
+                        source.loop = true;
+                        source.start(0);
+                        isAudioPlaying = true;
+                        document.getElementById('overlay').style.opacity = 0;
+                        setTimeout(() => document.getElementById('overlay').style.display = 'none', 500);
+                    });
+                };
+                reader.readAsArrayBuffer(file);
+            } else {
+                // 演示模式：使用振荡器或提示用户
+                // 这里我们简单地请求麦克风，因为没有内置MP3文件
+                navigator.mediaDevices.getUserMedia({ audio: true })
+                .then(stream => {
+                    source = audioContext.createMediaStreamSource(stream);
+                    source.connect(audioAnalyser);
+                    // 麦克风不需要连接到 destination (避免啸叫)
+                    isAudioPlaying = true;
+                    document.getElementById('overlay').style.opacity = 0;
+                    setTimeout(() => document.getElementById('overlay').style.display = 'none', 500);
+                })
+                .catch(err => {
+                    console.error("Audio Error", err);
+                    alert("无法获取麦克风权限，请上传文件。");
+                });
+            }
+        }
+
+        document.getElementById('startBtn').addEventListener('click', () => {
+            // 默认尝试麦克风，或者你可以放一个默认的mp3 url在这里
+            setupAudio(null); 
+        });
+
+        audioFileElement.addEventListener('change', function() {
+            if (this.files.length > 0) {
+                setupAudio(this.files[0]);
+            }
+        });
+
+        // --- 动画循环 ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = clock.getElapsedTime();
+            
+            // 1. 音频分析
+            let bass = 0, mid = 0, high = 0;
+            let avg = 0;
+            if (isAudioPlaying && audioAnalyser) {
+                audioAnalyser.getByteFrequencyData(dataArray);
+                
+                // 计算频段
+                const bufferLength = audioAnalyser.frequencyBinCount;
+                let sum = 0;
+                for(let i = 0; i < bufferLength; i++) {
+                    sum += dataArray[i];
+                    if(i < bufferLength * 0.1) bass += dataArray[i];
+                    else if(i < bufferLength * 0.5) mid += dataArray[i];
+                    else high += dataArray[i];
+                }
+                avg = sum / bufferLength;
+                bass = bass / (bufferLength * 0.1);
+                
+                // 动态改变粒子大小
+                const scale = 1 + (bass / 256) * 1.5; 
+                particleMat.size = PARTICLE_SIZE * scale;
+                
+                // 动态颜色
+                // 基于 Bass 改变颜色 HSL
+                const hue = (time * 10 + avg) % 360;
+                particleMat.color.setHSL(hue / 360, 1, 0.6);
+            }
+
+            // 2. 粒子移动逻辑
+            const posAttr = particleGeo.attributes.position;
+            
+            // 旋转整个系统
+            particles.rotation.y += 0.002;
+            if(isAudioPlaying) {
+                 particles.rotation.z += (avg / 256) * 0.01; // 随音乐加剧旋转
+            }
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const ix = i * 3;
+                const iy = i * 3 + 1;
+                const iz = i * 3 + 2;
+
+                // 线性插值 Lerp 到目标位置
+                // 增加一点基于音乐的“抖动” (Jitter)
+                let jitter = 0;
+                if (avg > 0) {
+                    jitter = (Math.random() - 0.5) * (avg / 10);
+                }
+
+                // 简单的缓动公式
+                posAttr.array[ix] += (targetPositions[ix] - posAttr.array[ix]) * TRANSITION_SPEED + jitter;
+                posAttr.array[iy] += (targetPositions[iy] - posAttr.array[iy]) * TRANSITION_SPEED + jitter;
+                posAttr.array[iz] += (targetPositions[iz] - posAttr.array[iz]) * TRANSITION_SPEED + jitter;
+                
+                // 如果是 Galaxy 模式，添加额外的旋转逻辑让它动起来
+                if (currentShape === 'galaxy') {
+                     // 简单的轨道旋转逻辑比较复杂，这里只做整体旋转
+                }
+            }
+            
+            posAttr.needsUpdate = true;
+            renderer.render(scene, camera);
+            
+            document.getElementById('fps').innerText = Math.round(1 / clock.getDelta());
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // 启动初始化
+        init();
+
+    </script>
+</body>
+</html>
